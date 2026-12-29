@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Metronom</title>
+<meta name="theme-color" content="#173f46">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#173f46;--ink:#f3f6f4;--brass:#e0b45a;--line:#3d666c}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;display:grid;place-items:center;padding:env(safe-area-inset-top) 20px env(safe-area-inset-bottom)}
+main{width:min(100%,380px);text-align:center;padding:16px 0}
+h1{position:absolute;left:-999px}
+#bpm{font:700 96px/1 Georgia,serif;font-variant-numeric:tabular-nums}
+#name{color:var(--brass);margin-bottom:12px}
+.row{display:flex;gap:10px;margin:14px 0;align-items:center;justify-content:center}
+button,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;min-height:48px;min-width:48px;padding:0 14px;cursor:pointer}
+input[type=range]{flex:1;accent-color:var(--brass)}
+#play{width:100%;background:var(--brass);color:#122e33;border:0;font-weight:700;font-size:20px;min-height:64px}
+[data-step]{flex:1}
+#dots{gap:4px}
+.dot{flex:1;max-width:48px;min-width:0;aspect-ratio:1;min-height:0;padding:0;border-radius:50%;border:2px solid var(--brass);font-weight:700;font-size:18px}
+.dot[data-s="2"]{background:var(--brass);color:#122e33}
+.dot[data-s="1"]{color:var(--brass)}
+.dot[data-s="0"]{border:2px dashed #9bb5b9;color:#9bb5b9}
+.dot.on{box-shadow:0 0 0 4px var(--ink)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+<h1>Metronom</h1>
+<div id="bpm">100</div>
+<div id="name"></div>
+<div class="row" id="dots"></div>
+<div class="row"><button data-step="-5">−5</button><button data-step="-1">−1</button><button data-step="1">+1</button><button data-step="5">+5</button></div>
+<div class="row"><input id="slider" type="range" min="30" max="250" value="100" aria-label="Tempo in BPM"></div>
+<div class="row">
+<select id="beats" aria-label="Schläge pro Takt"><option value="1">ohne Takt</option><option value="2">2 Schläge</option><option value="3">3 Schläge</option><option value="4" selected>4 Schläge</option><option value="5">5 Schläge</option><option value="6">6 Schläge</option><option value="7">7 Schläge</option></select>
+<button id="tap">Tempo tippen</button>
+</div>
+<button id="play">Start</button>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let bpm=100,beats=4,ctx,timer,next=0,beat=0,queue=[],taps=[],lock,pats={};
+try{const s=JSON.parse(localStorage.metronom);bpm=s.bpm;beats=s.beats;pats=s.pats||{}}catch{}
+function save(){try{localStorage.metronom=JSON.stringify({bpm,beats,pats})}catch{}}
+function setBpm(v){
+  bpm=Math.min(250,Math.max(30,Math.round(v)||100));
+  $('bpm').textContent=$('slider').value=bpm;$('slider').value=bpm;
+  $('name').textContent=[[60,'Largo'],[76,'Adagio'],[108,'Andante'],[120,'Moderato'],[168,'Allegro'],[200,'Presto'],[999,'Prestissimo']].find(t=>bpm<t[0])[1];
+  save();
+}
+const pat=()=>pats[beats]||=Array.from({length:beats},(_,i)=>i===0&&beats>1?2:1);
+function paint(d,i){
+  const v=pat()[i];d.dataset.s=v;d.textContent=['×','●','▲'][v];
+  d.setAttribute('aria-label',`Schlag ${i+1}: ${['stumm','normal','betont'][v]}`);
+}
+function dots(){
+  $('dots').replaceChildren(...pat().map((_,i)=>{
+    const d=document.createElement('button');d.className='dot';paint(d,i);
+    d.onclick=()=>{pat()[i]=(pat()[i]+2)%3;paint(d,i);save()};
+    return d;
+  }));
+}
+function click(t,accent){
+  const o=ctx.createOscillator(),g=ctx.createGain();
+  o.frequency.value=accent?1600:1000;
+  g.gain.setValueAtTime(accent?1:.6,t);
+  g.gain.exponentialRampToValueAtTime(.001,t+.05);
+  o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.06);
+}
+function schedule(){
+  if(next<ctx.currentTime)next=ctx.currentTime+.05;
+  while(next<ctx.currentTime+.12){
+    const b=beat%beats;
+    const v=pat()[b];if(v)click(next,v===2);
+    queue.push({t:next,b});
+    next+=60/bpm;beat=b+1;
+  }
+}
+function draw(){
+  if(!timer)return;
+  const now=ctx.currentTime;
+  while(queue.length&&queue[0].t<=now){
+    const last=queue.shift();
+    [...$('dots').children].forEach((d,i)=>d.classList.toggle('on',i===last.b));
+  }
+  requestAnimationFrame(draw);
+}
+async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
+async function toggle(){
+  if(timer){
+    clearInterval(timer);timer=null;ctx.close();lock?.release();
+    dots();$('play').textContent='Start';return;
+  }
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  if(navigator.audioSession)navigator.audioSession.type='playback';
+  ctx.resume();
+  next=0;beat=0;queue=[];
+  timer=setInterval(schedule,25);schedule();draw();wake();
+  $('play').textContent='Stopp';
+}
+$('play').onclick=toggle;
+$('slider').oninput=e=>setBpm(+e.target.value);
+document.querySelectorAll('[data-step]').forEach(b=>b.onclick=()=>setBpm(bpm+ +b.dataset.step));
+$('beats').onchange=e=>{beats=+e.target.value;beat=0;dots();save()};
+$('tap').onclick=()=>{
+  const t=performance.now();
+  if(t-taps.at(-1)>2200)taps=[];
+  taps=[...taps,t].slice(-5);
+  if(taps.length>1)setBpm(60000*(taps.length-1)/(t-taps[0]));
+};
+addEventListener('keydown',e=>{
+  if(e.code==='Space'&&!/BUTTON|SELECT/.test(e.target.tagName)){e.preventDefault();toggle()}
+});
+document.addEventListener('visibilitychange',()=>{if(timer&&!document.hidden)wake()});
+$('beats').value=beats;dots();setBpm(bpm);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
